@@ -390,18 +390,19 @@ def trace_syscalls(
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             try:
-                proc.wait(timeout=duration_s)
+                _, stderr = proc.communicate(timeout=duration_s)
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 try:
-                    proc.wait(timeout=2)
+                    _, stderr = proc.communicate(timeout=2)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    _, stderr = proc.communicate(timeout=2)
         except Exception as e:
             raise RuntimeError(f"strace launch failed: {e}")
 
         # strace -c prints a summary table to stderr
-        stderr = proc.stderr.read() if proc.stderr else ""
+        stderr = stderr or ""
         # Parse the classic -c table
         table: List[Dict[str, str]] = []
         parsing = False
