@@ -48,6 +48,7 @@ def test_trace_summary_preserves_calls_with_or_without_errors(tools, monkeypatch
                '100.00 0.008930 25440 3 total\n')
     process = MagicMock()
     process.stderr = io.StringIO(summary)
+    process.communicate.return_value = (None, summary)
     monkeypatch.setattr(tools, '_require_tool', lambda name: None)
     monkeypatch.setattr(tools.subprocess, 'Popen', lambda *args, **kwargs: process)
     result = tools.trace_syscalls(pid=123, duration_s=1)
@@ -74,3 +75,52 @@ def test_trace_summary_survives_large_command_stdout(tools, monkeypatch):
     monkeypatch.setattr(tools.subprocess, 'Popen', launch_fixture)
     result = tools.trace_syscalls(command='fixture', duration_s=2)
     assert [row['syscall'] for row in result.summary_table] == ['read']
+
+
+def test_trace_summary_survives_large_stderr(tools, monkeypatch):
+    import subprocess
+
+    launch = subprocess.Popen
+    children = []
+    child_code = (
+        "import sys; "
+        "sys.stderr.write('x' * 1048576 + chr(10)); "
+        "sys.stderr.write('% time seconds usecs/call calls errors syscall' + chr(10)); "
+        "sys.stderr.write('100.00 0.000001 1 1 read' + chr(10))"
+    )
+
+    def launch_fixture(command, **options):
+        child = launch([sys.executable, '-c', child_code], **options)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(tools, '_require_tool', lambda name: None)
+    monkeypatch.setattr(tools.subprocess, 'Popen', launch_fixture)
+    try:
+        result = tools.trace_syscalls(command='fixture', duration_s=2)
+        assert [row['syscall'] for row in result.summary_table] == ['read']
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+            if child.stderr:
+                child.stderr.close()
+
+
+@pytest.mark.parametrize('timeouts', [1, 2])
+def test_trace_timeout_preserves_final_summary(tools, monkeypatch, timeouts):
+    import subprocess
+
+    summary = '% time seconds usecs/call calls errors syscall\n100.00 0.000001 1 1 read\n'
+    process = MagicMock()
+    process.communicate.side_effect = [
+        subprocess.TimeoutExpired('fixture', 1) for _ in range(timeouts)
+    ] + [(None, summary)]
+    monkeypatch.setattr(tools, '_require_tool', lambda name: None)
+    monkeypatch.setattr(tools.subprocess, 'Popen', lambda *args, **kwargs: process)
+    result = tools.trace_syscalls(command='fixture', duration_s=1)
+    assert [row['syscall'] for row in result.summary_table] == ['read']
+    process.terminate.assert_called_once()
+    assert process.kill.call_count == timeouts - 1
+    assert process.communicate.call_count == timeouts + 1
